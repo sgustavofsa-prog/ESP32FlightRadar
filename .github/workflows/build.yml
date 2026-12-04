@@ -28,8 +28,44 @@ jobs:
       - name: Build PlatformIO Project
         run: pio run
 
+      - name: Create Merged Firmware Binary
+        run: |
+          python - << 'EOF'
+          import glob
+          import os
+          from intelhex import IntelHex
+
+          build_dirs = glob.glob(".pio/build/*")
+          if not build_dirs:
+              raise SystemExit("Nenhuma pasta de build encontrada em .pio/build/")
+
+          build_dir = build_dirs[0]
+          parts = [
+              (0x0, os.path.join(build_dir, "bootloader.bin")),
+              (0x8000, os.path.join(build_dir, "partitions.bin")),
+              (0x10000, os.path.join(build_dir, "firmware.bin")),
+          ]
+
+          ih = IntelHex()
+          ih.padding = 0xFF
+
+          for offset, path in parts:
+              if not os.path.exists(path):
+                  raise SystemExit(f"Arquivo nao encontrado: {path}")
+              with open(path, "rb") as f:
+                  ih.frombytes(f.read(), offset=offset)
+
+          out_path = os.path.join(build_dir, "merged-firmware.bin")
+          ih.tobinfile(out_path)
+          print(f"Gerado: {out_path} ({os.path.getsize(out_path)} bytes)")
+          EOF
+
       - name: Upload Firmware Binary
         uses: actions/upload-artifact@v4
         with:
           name: ESP32FlightRadar-Firmware
-          path: .pio/build/*/firmware.bin
+          path: |
+            .pio/build/*/merged-firmware.bin
+            .pio/build/*/bootloader.bin
+            .pio/build/*/partitions.bin
+            .pio/build/*/firmware.bin

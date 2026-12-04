@@ -16,9 +16,9 @@
 #include "network/ntp.h"
 #include "network/flight_data.h"
 
-// ---- Barra de 8 LEDs WS2812B (3.3V via rabicho, brilho baixo) ----
+// ---- Barra de 8 LEDs WS2812B (sinal no pino TX / GPIO 21, brilho baixo) ----
 #ifndef PIN_LED_STRIP
-#define PIN_LED_STRIP 4
+#define PIN_LED_STRIP 21
 #endif
 
 #ifndef LED_STRIP_COUNT
@@ -50,6 +50,28 @@ static Adafruit_NeoPixel s_led_strip(LED_STRIP_COUNT, PIN_LED_STRIP, NEO_GRB + N
 static SemaphoreHandle_t s_led_mutex = nullptr;
 static size_t s_last_led_flights = SIZE_MAX;
 
+static void leds_apply_state_locked(size_t count) {
+    s_led_strip.clear();
+    size_t lit = (count > (size_t)LED_STRIP_COUNT) ? (size_t)LED_STRIP_COUNT : count;
+
+    for (size_t i = 0; i < lit; ++i) {
+        uint32_t color = s_led_strip.Color(0, 180, 50); // Verde suave: tráfego normal
+        if (i >= 5) {
+            color = s_led_strip.Color(200, 30, 0); // Vermelho suave: muitos aviões na área
+        } else if (i >= 2) {
+            color = s_led_strip.Color(200, 140, 0); // Amarelo suave: tráfego moderado
+        }
+        s_led_strip.setPixelColor((uint16_t)i, color);
+    }
+
+    s_led_strip.show();
+    delayMicroseconds(80);
+    if (count == 0) {
+        s_led_strip.clear();
+        s_led_strip.show();
+    }
+}
+
 static void leds_init_and_test() {
     if (s_led_mutex == nullptr) {
         s_led_mutex = xSemaphoreCreateMutex();
@@ -72,20 +94,7 @@ static void leds_update_flight_count(size_t count) {
     s_last_led_flights = count;
 
     if (s_led_mutex != nullptr && xSemaphoreTake(s_led_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-        s_led_strip.clear();
-        size_t lit = (count > (size_t)LED_STRIP_COUNT) ? (size_t)LED_STRIP_COUNT : count;
-
-        for (size_t i = 0; i < lit; ++i) {
-            uint32_t color = s_led_strip.Color(0, 180, 50); // Verde suave: tráfego normal
-            if (i >= 5) {
-                color = s_led_strip.Color(200, 30, 0); // Vermelho suave: muitos aviões na área
-            } else if (i >= 2) {
-                color = s_led_strip.Color(200, 140, 0); // Amarelo suave: tráfego moderado
-            }
-            s_led_strip.setPixelColor((uint16_t)i, color);
-        }
-
-        s_led_strip.show();
+        leds_apply_state_locked(count);
         xSemaphoreGive(s_led_mutex);
     }
 }

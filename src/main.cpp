@@ -26,7 +26,7 @@
 #endif
 
 #ifndef LED_STRIP_BRIGHT
-#define LED_STRIP_BRIGHT 35
+#define LED_STRIP_BRIGHT 12
 #endif
 
 // Pinos físicos de botão comuns em placas ESP32-C3 / ESP32-2424S012

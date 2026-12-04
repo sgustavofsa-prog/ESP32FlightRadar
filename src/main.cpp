@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <Adafruit_NeoPixel.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
@@ -14,6 +15,19 @@
 #include "network/wifi_manager.h"
 #include "network/ntp.h"
 #include "network/flight_data.h"
+
+// ---- Barra de 8 LEDs WS2812B (3.3V via rabicho, brilho baixo) ----
+#ifndef PIN_LED_STRIP
+#define PIN_LED_STRIP 4
+#endif
+
+#ifndef LED_STRIP_COUNT
+#define LED_STRIP_COUNT 8
+#endif
+
+#ifndef LED_STRIP_BRIGHT
+#define LED_STRIP_BRIGHT 35
+#endif
 
 // Pinos físicos de botão comuns em placas ESP32-C3 / ESP32-2424S012
 #define BTN_BOOT_C3 9
@@ -31,6 +45,50 @@ size_t g_flight_count = 0;
 SemaphoreHandle_t g_flights_mutex = nullptr;
 static TaskHandle_t s_display_task_handle = nullptr;
 static TaskHandle_t s_network_task_handle = nullptr;
+
+static Adafruit_NeoPixel s_led_strip(LED_STRIP_COUNT, PIN_LED_STRIP, NEO_GRB + NEO_KHZ800);
+static SemaphoreHandle_t s_led_mutex = nullptr;
+static size_t s_last_led_flights = SIZE_MAX;
+
+static void leds_init_and_test() {
+    if (s_led_mutex == nullptr) {
+        s_led_mutex = xSemaphoreCreateMutex();
+    }
+    if (s_led_mutex != nullptr && xSemaphoreTake(s_led_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        s_led_strip.begin();
+        s_led_strip.setBrightness(LED_STRIP_BRIGHT);
+        s_led_strip.clear();
+        // Acende 1 LED azul fraco na partida para confirmar sinal no pino
+        s_led_strip.setPixelColor(0, s_led_strip.Color(0, 40, 180));
+        s_led_strip.show();
+        xSemaphoreGive(s_led_mutex);
+    }
+}
+
+static void leds_update_flight_count(size_t count) {
+    if (count == s_last_led_flights) {
+        return;
+    }
+    s_last_led_flights = count;
+
+    if (s_led_mutex != nullptr && xSemaphoreTake(s_led_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        s_led_strip.clear();
+        size_t lit = (count > (size_t)LED_STRIP_COUNT) ? (size_t)LED_STRIP_COUNT : count;
+
+        for (size_t i = 0; i < lit; ++i) {
+            uint32_t color = s_led_strip.Color(0, 180, 50); // Verde suave: tráfego normal
+            if (i >= 5) {
+                color = s_led_strip.Color(200, 30, 0); // Vermelho suave: muitos aviões na área
+            } else if (i >= 2) {
+                color = s_led_strip.Color(200, 140, 0); // Amarelo suave: tráfego moderado
+            }
+            s_led_strip.setPixelColor((uint16_t)i, color);
+        }
+
+        s_led_strip.show();
+        xSemaphoreGive(s_led_mutex);
+    }
+}
 
 static const char *reset_reason_to_str(esp_reset_reason_t reason) {
     switch (reason) {
@@ -122,13 +180,15 @@ static void display_task(void * /*pvParameters*/) {
     ui_init();
     aircraft_layer_init();
     const bool touch_ok = cst816s_init();
+    leds_init_and_test();
 
     // Configura os pinos dos botões físicos com Pull-Up interno
     pinMode(BTN_BOOT_C3, INPUT_PULLUP);
     pinMode(BTN_BOOT_ALT, INPUT_PULLUP);
 
     Serial.println("[display] LVGL running");
-    Serial.printf("[display] touch=%s | Buttons GPIO 9/0 ready\n", touch_ok ? "ok" : "offline");
+    Serial.printf("[display] touch=%s | Buttons GPIO 9/0 ready | LEDs pin=%d count=%d\n",
+                  touch_ok ? "ok" : "offline", PIN_LED_STRIP, LED_STRIP_COUNT);
 
     uint32_t last_btn_ms = 0;
     bool last_btn_state1 = HIGH;
@@ -161,6 +221,14 @@ static void display_task(void * /*pvParameters*/) {
 
         lv_timer_handler();           // Processa renderização e menus LVGL
         aircraft_layer_update();      // Atualiza aviões no radar
+
+        size_t current_flights = 0;
+        if (g_flights_mutex != nullptr && xSemaphoreTake(g_flights_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+            current_flights = g_flight_count;
+            xSemaphoreGive(g_flights_mutex);
+        }
+        leds_update_flight_count(current_flights);
+
         vTaskDelay(pdMS_TO_TICKS(20)); // ~50 fps
     }
 }
